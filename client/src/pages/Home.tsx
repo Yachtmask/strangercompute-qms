@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { ArrowDownRight, ArrowRight, Check, CircleAlert, Cpu, ExternalLink, Fingerprint, Handshake, LockKeyhole, Radio, ShieldCheck, Wallet, X } from "lucide-react";
-import { BrowserProvider, ContractFactory, formatEther, getAddress, isAddress, type InterfaceAbi } from "ethers";
+import { BrowserProvider, ContractFactory, formatEther, getAddress, isAddress, keccak256, type InterfaceAbi } from "ethers";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { connectWallet, getWalletProvider, isQmsTestnet, readLocalDemoEntries, saveLocalDemoEntry, shortAddress, switchToQmsTestnet, type LocalDemoEntry } from "@/lib/qms";
 import escrowArtifact from "../../../contracts/artifacts/ComputeJobEscrow.json";
+import EscrowJobsPanel from "@/components/EscrowJobsPanel";
 
 type Role = "requester" | "provider";
 type DeploymentPreview = { deployer: string; balanceQms: string; gasEstimate: string; gasLimit: bigint; feeQms: string; maxFeePerGas: bigint };
@@ -25,10 +26,15 @@ export default function Home() {
   const [deploying, setDeploying] = useState(false);
   const [deployedAddress, setDeployedAddress] = useState("");
   const [savedAddress, setSavedAddress] = useState("");
+  const [contractCandidate, setContractCandidate] = useState("");
   const network = trpc.qms.status.useQuery(undefined, { refetchInterval: 15_000, retry: 1 });
 
   useEffect(() => setEntries(readLocalDemoEntries()), []);
-  useEffect(() => setSavedAddress(localStorage.getItem("strangerq-qms-escrow-address") ?? ""), []);
+  useEffect(() => {
+    const saved = localStorage.getItem("strangerq-qms-escrow-address") ?? "";
+    setSavedAddress(saved);
+    setContractCandidate(saved);
+  }, []);
   useEffect(() => {
     const provider = getWalletProvider();
     if (!provider?.on) return;
@@ -120,9 +126,12 @@ export default function Home() {
       const receipt = await transaction.wait();
       if (!receipt || receipt.status !== 1) throw new Error(`Deployment transaction failed: ${transaction.hash}`);
       const address = await contract.getAddress();
-      if (await browserProvider.getCode(address) === "0x") throw new Error("The transaction completed but no contract code was found at the expected address.");
+      const deployedCode = await browserProvider.getCode(address);
+      if (deployedCode === "0x" || keccak256(deployedCode) !== keccak256(escrowArtifact.deployedBytecode)) throw new Error("The transaction completed but the deployed code did not match the compiled escrow artifact.");
       localStorage.setItem("strangerq-qms-escrow-address", address);
+      localStorage.setItem(`strangerq-qms-escrow-deployment-block:${address.toLowerCase()}`, String(receipt.blockNumber));
       setSavedAddress(address);
+      setContractCandidate(address);
       setDeployedAddress(address);
       setDeploymentPreview(null);
       toast.success("Escrow deployed on QMS Testnet", { description: `${address} · block ${receipt.blockNumber}` });
@@ -134,12 +143,13 @@ export default function Home() {
   }
 
   async function verifySavedContract() {
-    if (!savedAddress) return;
+    const targetAddress = contractCandidate.trim() || savedAddress;
+    if (!targetAddress) return;
     try {
-      if (!isAddress(savedAddress)) {
+      if (!isAddress(targetAddress)) {
         localStorage.removeItem("strangerq-qms-escrow-address");
         setSavedAddress("");
-        throw new Error("The saved address is invalid and has been cleared.");
+        throw new Error("The address is invalid; please check it and try again.");
       }
       const account = await connectWallet();
       let chainId = account.chainId;
@@ -151,15 +161,18 @@ export default function Home() {
       const injected = getWalletProvider();
       if (!injected) throw new Error("No injected wallet is available.");
       const browserProvider = new BrowserProvider(injected as never);
-      const address = getAddress(savedAddress);
+      const address = getAddress(targetAddress);
       const code = await browserProvider.getCode(address);
-      if (code === "0x") {
+      if (code === "0x" || keccak256(code) !== keccak256(escrowArtifact.deployedBytecode)) {
         localStorage.removeItem("strangerq-qms-escrow-address");
         setSavedAddress("");
-        throw new Error("No contract code exists at the saved address on QMS Testnet; the stale address was cleared.");
+        throw new Error("The address does not contain this exact escrow contract on QMS Testnet; it was not saved as verified.");
       }
       setWalletAddress(account.address);
       setWalletChain(chainId);
+      localStorage.setItem("strangerq-qms-escrow-address", address);
+      setSavedAddress(address);
+      setContractCandidate(address);
       setDeployedAddress(address);
     } catch (error) {
       toast.error("Could not verify saved contract", { description: error instanceof Error ? error.message : "The wallet or QMS RPC request failed." });
@@ -262,14 +275,16 @@ export default function Home() {
           <div className="status-card-head"><span>NETWORK CONFIG</span><span className="chain-badge">CHAIN 19480</span></div>
           <div className="config-row"><span>Network</span><strong>QMS Testnet</strong></div>
           <div className="config-row"><span>Wallet</span><strong className={walletAddress ? (walletOnQms ? "good-text" : "warn-text") : "muted-text"}>{walletAddress ? (walletOnQms ? "Connected · correct chain" : "Connected · switch needed") : "Not connected"}</strong></div>
-          <div className="config-row"><span>Escrow contract</span>{deployedAddress ? <a className="good-text contract-address" href={`https://testnet.qmsscan.io/address/${deployedAddress}`} target="_blank" rel="noreferrer">{shortAddress(deployedAddress)} <ExternalLink size={12} /></a> : savedAddress ? <strong className="warn-text">Saved · not verified</strong> : <strong className="warn-text">Not deployed</strong>}</div>
+          <div className="config-row"><span>Escrow contract</span>{deployedAddress ? <a className="good-text contract-address" href={`https://testnet.qmsscan.io/address/${deployedAddress}`} target="_blank" rel="noreferrer">{shortAddress(deployedAddress)} <ExternalLink size={12} /></a> : savedAddress || contractCandidate ? <strong className="warn-text">Saved · not verified</strong> : <strong className="warn-text">Not deployed</strong>}</div>
           <div className="config-row"><span>Worker service</span><strong className="warn-text">Not connected</strong></div>
           <div className="status-card-foot"><LockKeyhole size={14} /> Deployment only; your wallet must approve the transaction.</div>
           {!deployedAddress && !savedAddress && <button className="secondary-button deploy-button" onClick={() => void prepareEscrowDeployment()} disabled={!networkUp || deploying}>Prepare escrow deployment <ArrowRight size={15} /></button>}
-          {!deployedAddress && savedAddress && <button className="secondary-button deploy-button" onClick={() => void verifySavedContract()} disabled={deploying}>Verify saved address on QMS <ShieldCheck size={15} /></button>}
+          {!deployedAddress && <div className="contract-import"><label className="field-label">Already deployed? Enter the shared contract address<input value={contractCandidate} onChange={event => setContractCandidate(event.target.value.trim())} placeholder="0x…" /></label><button className="secondary-button deploy-button" onClick={() => void verifySavedContract()} disabled={!contractCandidate || !networkUp || deploying}>Verify address & browse jobs <ShieldCheck size={15} /></button></div>}
           {deployedAddress && <a className="secondary-button deploy-button" href={`https://testnet.qmsscan.io/address/${deployedAddress}`} target="_blank" rel="noreferrer">View contract on QMSScan <ExternalLink size={14} /></a>}
         </div>
       </section>
+
+      {deployedAddress && <EscrowJobsPanel contractAddress={deployedAddress} />}
 
       <section className="safety-section" id="safety">
         <div className="safety-heading"><div className="safety-icon"><ShieldCheck size={20} /></div><div><span className="eyebrow">CLEAR BOUNDARIES</span><h2>Share compute.<br /><em>Not your secrets.</em></h2></div></div>

@@ -9,7 +9,7 @@ export function compileEscrow() {
     settings: {
       optimizer: { enabled: true, runs: 200 },
       evmVersion: "prague",
-      outputSelection: { "*": { "*": ["abi", "evm.bytecode.object", "metadata"] } },
+      outputSelection: { "*": { "*": ["abi", "evm.bytecode.object", "evm.deployedBytecode.object", "metadata"] } },
     },
   };
   const output = JSON.parse(solc.compile(JSON.stringify(input)));
@@ -20,6 +20,6 @@ export function compileEscrow() {
   }
   if (errors.length) throw new Error(errors.map(item => item.formattedMessage).join("\n"));
   const artifact = output.contracts?.["contracts/ComputeJobEscrow.sol"]?.ComputeJobEscrow;
-  if (!artifact?.evm?.bytecode?.object || !artifact.abi) throw new Error("Solidity compiler did not produce deployable bytecode and ABI.");
-  return { abi: artifact.abi, bytecode: `0x${artifact.evm.bytecode.object}`, metadata: artifact.metadata };
+  if (!artifact?.evm?.bytecode?.object || !artifact.evm.deployedBytecode?.object || !artifact.abi) throw new Error("Solidity compiler did not produce creation/runtime bytecode and ABI.");
+  return { abi: artifact.abi, bytecode: `0x${artifact.evm.bytecode.object}`, deployedBytecode: `0x${artifact.evm.deployedBytecode.object}`, metadata: artifact.metadata };
 }
