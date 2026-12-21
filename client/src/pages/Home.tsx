@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { ArrowDownRight, ArrowRight, Check, CircleAlert, Cpu, ExternalLink, Fingerprint, Handshake, LockKeyhole, Radio, ShieldCheck, Wallet, X } from "lucide-react";
+import { BrowserProvider, ContractFactory, formatEther, getAddress, isAddress, type InterfaceAbi } from "ethers";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { connectWallet, getWalletProvider, isQmsTestnet, readLocalDemoEntries, saveLocalDemoEntry, shortAddress, switchToQmsTestnet, type LocalDemoEntry } from "@/lib/qms";
+import escrowArtifact from "../../../contracts/artifacts/ComputeJobEscrow.json";
 
 type Role = "requester" | "provider";
+type DeploymentPreview = { deployer: string; balanceQms: string; gasEstimate: string; gasLimit: bigint; feeQms: string; maxFeePerGas: bigint };
 
 const workloadTypes = ["AI inference", "Rendering", "Model testing", "Other"];
 const gpuTypes = ["Any available GPU", "NVIDIA RTX 4090 / equivalent", "NVIDIA A100 / equivalent", "Describe in chat"];
@@ -18,9 +21,14 @@ export default function Home() {
   const [gpuType, setGpuType] = useState(gpuTypes[0]);
   const [minutes, setMinutes] = useState("10");
   const [busy, setBusy] = useState(false);
+  const [deploymentPreview, setDeploymentPreview] = useState<DeploymentPreview | null>(null);
+  const [deploying, setDeploying] = useState(false);
+  const [deployedAddress, setDeployedAddress] = useState("");
+  const [savedAddress, setSavedAddress] = useState("");
   const network = trpc.qms.status.useQuery(undefined, { refetchInterval: 15_000, retry: 1 });
 
   useEffect(() => setEntries(readLocalDemoEntries()), []);
+  useEffect(() => setSavedAddress(localStorage.getItem("strangerq-qms-escrow-address") ?? ""), []);
   useEffect(() => {
     const provider = getWalletProvider();
     if (!provider?.on) return;
@@ -58,6 +66,103 @@ export default function Home() {
       toast.success("QMS Testnet selected");
     } catch (error) {
       toast.error("Could not switch network", { description: error instanceof Error ? error.message : "The wallet declined the network change." });
+    }
+  }
+
+  async function prepareEscrowDeployment() {
+    try {
+      if (!networkUp) throw new Error("QMS Testnet RPC is not responding. Wait for the live network check before preparing a deployment.");
+      const account = await connectWallet();
+      setWalletAddress(account.address);
+      let chainId = account.chainId;
+      if (!isQmsTestnet(chainId)) {
+        await switchToQmsTestnet();
+        chainId = String(await getWalletProvider()?.request({ method: "eth_chainId" }) ?? "");
+        setWalletChain(chainId);
+      }
+      if (!isQmsTestnet(chainId)) throw new Error("The wallet is not connected to QMS Testnet (chain 19480).");
+      const injected = getWalletProvider();
+      if (!injected) throw new Error("No injected wallet is available.");
+      const browserProvider = new BrowserProvider(injected as never);
+      const signer = await browserProvider.getSigner(account.address);
+      const [balance, estimate, feeData] = await Promise.all([
+        browserProvider.getBalance(account.address),
+        browserProvider.estimateGas({ from: account.address, data: escrowArtifact.bytecode }),
+        browserProvider.getFeeData(),
+      ]);
+      const maxFeePerGas = feeData.maxFeePerGas ?? feeData.gasPrice;
+      if (maxFeePerGas === null) throw new Error("Could not estimate QMS gas fees.");
+      const gasLimit = estimate * 120n / 100n;
+      const feeQms = formatEther(gasLimit * maxFeePerGas);
+      if (balance < gasLimit * maxFeePerGas) throw new Error("The wallet balance is below the estimated maximum deployment fee. Add QMS Testnet tokens and try again.");
+      setWalletChain(chainId);
+      setDeploymentPreview({ deployer: await signer.getAddress(), balanceQms: formatEther(balance), gasEstimate: estimate.toString(), gasLimit, feeQms, maxFeePerGas });
+    } catch (error) {
+      toast.error("Could not prepare deployment", { description: error instanceof Error ? error.message : "The wallet or RPC request failed." });
+    }
+  }
+
+  async function confirmEscrowDeployment() {
+    if (!deploymentPreview) return;
+    setDeploying(true);
+    try {
+      const injected = getWalletProvider();
+      if (!injected) throw new Error("The injected wallet is no longer available.");
+      const currentChain = String(await injected.request({ method: "eth_chainId" }) ?? "");
+      if (!isQmsTestnet(currentChain)) throw new Error("Wallet network changed. Reconnect to QMS Testnet and prepare the deployment again.");
+      const browserProvider = new BrowserProvider(injected as never);
+      const signer = await browserProvider.getSigner(deploymentPreview.deployer);
+      const factory = new ContractFactory(escrowArtifact.abi as InterfaceAbi, escrowArtifact.bytecode, signer);
+      const contract = await factory.deploy({ gasLimit: deploymentPreview.gasLimit, maxFeePerGas: deploymentPreview.maxFeePerGas });
+      const transaction = contract.deploymentTransaction();
+      if (!transaction) throw new Error("The wallet did not return a deployment transaction.");
+      toast.info("Deployment submitted", { description: "Waiting for QMS Testnet to include the contract deployment." });
+      const receipt = await transaction.wait();
+      if (!receipt || receipt.status !== 1) throw new Error(`Deployment transaction failed: ${transaction.hash}`);
+      const address = await contract.getAddress();
+      if (await browserProvider.getCode(address) === "0x") throw new Error("The transaction completed but no contract code was found at the expected address.");
+      localStorage.setItem("strangerq-qms-escrow-address", address);
+      setSavedAddress(address);
+      setDeployedAddress(address);
+      setDeploymentPreview(null);
+      toast.success("Escrow deployed on QMS Testnet", { description: `${address} · block ${receipt.blockNumber}` });
+    } catch (error) {
+      toast.error("Deployment did not complete", { description: error instanceof Error ? error.message : "The wallet rejected or failed the transaction." });
+    } finally {
+      setDeploying(false);
+    }
+  }
+
+  async function verifySavedContract() {
+    if (!savedAddress) return;
+    try {
+      if (!isAddress(savedAddress)) {
+        localStorage.removeItem("strangerq-qms-escrow-address");
+        setSavedAddress("");
+        throw new Error("The saved address is invalid and has been cleared.");
+      }
+      const account = await connectWallet();
+      let chainId = account.chainId;
+      if (!isQmsTestnet(chainId)) {
+        await switchToQmsTestnet();
+        chainId = String(await getWalletProvider()?.request({ method: "eth_chainId" }) ?? "");
+      }
+      if (!isQmsTestnet(chainId)) throw new Error("Connect the wallet to QMS Testnet (chain 19480) to verify the saved address.");
+      const injected = getWalletProvider();
+      if (!injected) throw new Error("No injected wallet is available.");
+      const browserProvider = new BrowserProvider(injected as never);
+      const address = getAddress(savedAddress);
+      const code = await browserProvider.getCode(address);
+      if (code === "0x") {
+        localStorage.removeItem("strangerq-qms-escrow-address");
+        setSavedAddress("");
+        throw new Error("No contract code exists at the saved address on QMS Testnet; the stale address was cleared.");
+      }
+      setWalletAddress(account.address);
+      setWalletChain(chainId);
+      setDeployedAddress(address);
+    } catch (error) {
+      toast.error("Could not verify saved contract", { description: error instanceof Error ? error.message : "The wallet or QMS RPC request failed." });
     }
   }
 
@@ -152,14 +257,17 @@ export default function Home() {
       </section>
 
       <section className="qms-band">
-        <div className="qms-band-copy"><span className="eyebrow"><span className="eyebrow-line" /> BUILT FOR QMS TESTNET</span><h2>Wallet connected.<br /><em>Compute not yet on-chain.</em></h2><p>This MVP reads QMS Testnet and checks your wallet network. The escrow contract is prepared for review, but is not deployed. QMS docs describe its protocol-level client-compute marketplace as a future QMS v2 feature.</p><a href="https://docs.qms.finance/for-developers/" target="_blank" rel="noreferrer" className="text-link">QMS developer docs <ExternalLink size={14} /></a></div>
+        <div className="qms-band-copy"><span className="eyebrow"><span className="eyebrow-line" /> BUILT FOR QMS TESTNET</span><h2>Wallet connected.<br /><em>Escrow, by your signature.</em></h2><p>This wallet-controlled action deploys the app-level escrow after showing an estimated fee. It does not create a job or run GPU work. QMS docs describe its protocol-level client-compute marketplace as a future QMS v2 feature.</p><a href="https://docs.qms.finance/for-developers/" target="_blank" rel="noreferrer" className="text-link">QMS developer docs <ExternalLink size={14} /></a></div>
         <div className="qms-status-card">
           <div className="status-card-head"><span>NETWORK CONFIG</span><span className="chain-badge">CHAIN 19480</span></div>
           <div className="config-row"><span>Network</span><strong>QMS Testnet</strong></div>
           <div className="config-row"><span>Wallet</span><strong className={walletAddress ? (walletOnQms ? "good-text" : "warn-text") : "muted-text"}>{walletAddress ? (walletOnQms ? "Connected · correct chain" : "Connected · switch needed") : "Not connected"}</strong></div>
-          <div className="config-row"><span>Escrow contract</span><strong className="warn-text">Not deployed</strong></div>
+          <div className="config-row"><span>Escrow contract</span>{deployedAddress ? <a className="good-text contract-address" href={`https://testnet.qmsscan.io/address/${deployedAddress}`} target="_blank" rel="noreferrer">{shortAddress(deployedAddress)} <ExternalLink size={12} /></a> : savedAddress ? <strong className="warn-text">Saved · not verified</strong> : <strong className="warn-text">Not deployed</strong>}</div>
           <div className="config-row"><span>Worker service</span><strong className="warn-text">Not connected</strong></div>
-          <div className="status-card-foot"><LockKeyhole size={14} /> No transaction will be sent in this preview.</div>
+          <div className="status-card-foot"><LockKeyhole size={14} /> Deployment only; your wallet must approve the transaction.</div>
+          {!deployedAddress && !savedAddress && <button className="secondary-button deploy-button" onClick={() => void prepareEscrowDeployment()} disabled={!networkUp || deploying}>Prepare escrow deployment <ArrowRight size={15} /></button>}
+          {!deployedAddress && savedAddress && <button className="secondary-button deploy-button" onClick={() => void verifySavedContract()} disabled={deploying}>Verify saved address on QMS <ShieldCheck size={15} /></button>}
+          {deployedAddress && <a className="secondary-button deploy-button" href={`https://testnet.qmsscan.io/address/${deployedAddress}`} target="_blank" rel="noreferrer">View contract on QMSScan <ExternalLink size={14} /></a>}
         </div>
       </section>
 
@@ -185,6 +293,17 @@ export default function Home() {
             <button className="primary-button modal-submit" type="submit" disabled={busy}>{busy ? "Saving…" : "Save local preview"} <ArrowRight size={16} /></button>
           </form>
           <div className="modal-contract-note"><LockKeyhole size={14} /> Escrow is unavailable until a reviewed contract is deployed on QMS Testnet.</div>
+        </section>
+      </div>}
+
+      {deploymentPreview && <div className="modal-backdrop" role="presentation">
+        <section className="request-modal deploy-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="deploy-title">
+          <div className="modal-top"><span className="eyebrow"><span className="eyebrow-line" /> WALLET DEPLOYMENT REVIEW</span><button className="icon-button" aria-label="Cancel deployment" onClick={() => setDeploymentPreview(null)} disabled={deploying}><X size={18} /></button></div>
+          <h2 id="deploy-title">Deploy escrow to QMS Testnet?</h2>
+          <p className="modal-intro">Review the details here, then review and approve the transaction in your wallet. This deploys contract code only; it does not deposit funds or create a job.</p>
+          <div className="deploy-review"><div><span>Network</span><strong>QMS Testnet · chain 19480</strong></div><div><span>Deployer</span><strong className="mono-value">{shortAddress(deploymentPreview.deployer)}</strong></div><div><span>Current balance</span><strong>{Number(deploymentPreview.balanceQms).toFixed(5)} QMS</strong></div><div><span>Estimated gas</span><strong className="mono-value">{deploymentPreview.gasEstimate}</strong></div><div><span>Maximum estimated fee</span><strong>{Number(deploymentPreview.feeQms).toFixed(6)} QMS</strong></div></div>
+          <div className="modal-notice"><CircleAlert size={16} /><span>Testnet transactions are public and irreversible. This contract is unaudited, has no dispute arbitration, and is not the QMS protocol-native marketplace.</span></div>
+          <div className="deploy-actions"><button className="secondary-button" onClick={() => setDeploymentPreview(null)} disabled={deploying}>Cancel</button><button className="primary-button" onClick={() => void confirmEscrowDeployment()} disabled={deploying}>{deploying ? "Waiting for wallet…" : "Request wallet signature"} <Wallet size={15} /></button></div>
         </section>
       </div>}
     </main>

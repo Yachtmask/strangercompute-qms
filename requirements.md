@@ -11,10 +11,11 @@ Build a QMS Testnet-connected MVP inspired by StrangerCompute, allowing a GPU re
 - Show that matchmaking, chat, live job execution, result checking, and wipe-after-run are not implemented until their supporting services are connected.
 - Keep demo submissions device-local and label them as not broadcast/not stored on-chain. Never send workload contents to QMS RPC or expose them to a GPU owner in the prototype.
 - Include app-level Solidity escrow source for review; native QMS is the payment asset. The contract is separate from QMS's future protocol-level client-compute marketplace.
-- Keep escrow actions unavailable in the UI until contract deployment/address configuration and review are complete. Never present an unverified contract address or auto-send transactions.
+- Allow an explicit, user-controlled wallet deployment flow for the app-level escrow: verify chain 19480, estimate gas/fee and balance, show a review step, then request wallet signature. Never custody a private key or auto-send transactions.
+- Keep job creation/acceptance/settlement unavailable in the app until deployment is confirmed and the address is verified. Never present an unverified address; show a QMSScan link only after code is verified at the deployed address.
 - State that wallet addresses and transactions are public, so pseudonymity is not anonymity. Warn users not to enter secrets or confidential data.
 - Respect QMS compatibility: ordinary EVM JSON-RPC is available; blob/type-3 transactions are unsupported; gas is paid in QMS. No QMS v2-native client compute marketplace is assumed.
 
 ## Out of scope for this milestone
-- Production matchmaking, persistent public profiles, chat/voice, GPU worker agent, isolated execution, output validation, automatic cleanup/deletion, arbitration, security audit, contract deployment, real escrow transactions, token rewards, or production operation.
+- Production matchmaking, persistent public profiles, chat/voice, GPU worker agent, isolated execution, output validation, automatic cleanup/deletion, arbitration, security audit, job escrow transactions, token rewards, or production operation.
 - No publication or public contract deployment unless explicitly requested.

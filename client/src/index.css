@@ -127,7 +127,9 @@ a { color: inherit; text-decoration: none; }
 .config-row { display: flex; justify-content: space-between; gap: 10px; padding: 13px 0; border-bottom: 1px solid #e4e4da; color: #748078; font-size: 10px; }
 .config-row strong { text-align: right; color: var(--ink); font-size: 10px; font-weight: 600; }
 .config-row .good-text { color: #4b812d; }.config-row .warn-text { color: #9a5a3b; }.config-row .muted-text { color: #818982; }
+.config-row a.good-text { display: inline-flex; align-items: center; gap: 5px; }
 .status-card-foot { display: flex; align-items: center; gap: 8px; padding: 13px 0; color: #78837b; font-size: 9px; }
+.deploy-button { width: 100%; min-height: 40px; margin-bottom: 15px; gap: 10px; font-size: 10px; }
 
 .safety-section { display: grid; grid-template-columns: .75fr 1fr; gap: 11%; align-items: start; padding: 92px 0 80px; }
 .safety-heading { display: flex; gap: 15px; align-items: start; }
@@ -165,6 +167,15 @@ a { color: inherit; text-decoration: none; }
 .modal-notice { display: flex; align-items: flex-start; gap: 9px; margin: 17px 0 14px; padding: 11px; color: #715831; background: #f0e8d3; border: 1px solid #e2d6b8; border-radius: 6px; font-size: 9px; line-height: 1.55; }
 .modal-notice svg { flex: none; }.modal-submit { width: 100%; }
 .modal-contract-note { display: flex; align-items: center; justify-content: center; gap: 7px; margin-top: 15px; color: #7d867e; font-size: 9px; text-align: center; }
+.deploy-confirm-modal { width: min(100%, 540px); }
+.deploy-review { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; padding: 2px 0; border-top: 1px solid var(--line); }
+.deploy-review > div { display: flex; flex-direction: column; gap: 5px; padding: 11px 0; border-bottom: 1px solid #e4e4da; }
+.deploy-review span { color: #748078; font: 400 8px var(--mono); letter-spacing: .5px; text-transform: uppercase; }
+.deploy-review strong { color: var(--ink); font-size: 10px; }
+.mono-value { font-family: var(--mono); }
+.deploy-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 16px; }
+.deploy-actions button { min-height: 42px; gap: 9px; }
+.deploy-actions .secondary-button:disabled, .deploy-actions .primary-button:disabled { opacity: .55; cursor: not-allowed; }
 @keyframes fade-in { from { opacity: 0 } to { opacity: 1 } }
 @keyframes modal-in { from { opacity: 0; transform: translateY(8px) scale(.99) } to { opacity: 1; transform: translateY(0) scale(1) } }
 
